@@ -253,6 +253,9 @@ class HesabViewModel(
     return true
   }
 
+  suspend fun getTransaction(id: Long): TransactionWithCategory? =
+    repository.getTransactionWithCategory(id)
+
   fun deleteTransaction(transaction: TransactionEntity) {
     viewModelScope.launch { repository.deleteTransaction(transaction) }
   }

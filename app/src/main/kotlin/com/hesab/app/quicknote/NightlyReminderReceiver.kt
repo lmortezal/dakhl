@@ -25,6 +25,7 @@ class NightlyReminderReceiver : BroadcastReceiver() {
       NightlyReminderScheduler.ACTION_NIGHTLY_REMINDER -> {
         if (!QuickNotePrefs.isNightlyReminderEnabled(appContext)) return
         val app = appContext as? HesabApplication ?: return
+        if (!NightlyReminderScheduler.claimDueReminder(appContext)) return
         val pendingResult = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
           try {
@@ -40,7 +41,6 @@ class NightlyReminderReceiver : BroadcastReceiver() {
               QuickNoteNotifier.showNightlyReminderNotification(appContext, filtered)
             }
           } finally {
-            NightlyReminderScheduler.scheduleNext(appContext)
             pendingResult.finish()
           }
         }

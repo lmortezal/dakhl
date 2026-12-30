@@ -14,6 +14,7 @@ object QuickNotePrefs {
   private const val KEY_NOTCH_POPUP_ENABLED = "notch_popup_enabled"
   private const val KEY_SCREEN_OFF_NOTIFICATION_ENABLED = "screen_off_notification_enabled"
   private const val KEY_NIGHTLY_REMINDER_ENABLED = "nightly_reminder_enabled"
+  private const val KEY_NIGHTLY_REMINDER_TRIGGER = "nightly_reminder_trigger_millis"
   private const val KEY_EXPENSES_ONLY = "quick_note_expenses_only"
   private const val KEY_VOICE_NOTE_ENABLED = "quick_note_voice_enabled"
 
@@ -58,6 +59,21 @@ object QuickNotePrefs {
       .putBoolean(KEY_NIGHTLY_REMINDER_ENABLED, enabled)
       .apply()
     NightlyReminderScheduler.syncSchedule(context)
+  }
+
+  /** When the scheduled nightly reminder is due, or null if none is scheduled. */
+  fun getNightlyReminderTrigger(context: Context): Long? =
+    context
+      .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .getLong(KEY_NIGHTLY_REMINDER_TRIGGER, -1L)
+      .takeIf { it > 0L }
+
+  fun setNightlyReminderTrigger(context: Context, triggerMillis: Long?) {
+    context
+      .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .putLong(KEY_NIGHTLY_REMINDER_TRIGGER, triggerMillis ?: -1L)
+      .apply()
   }
 
   fun isExpensesOnly(context: Context): Boolean =

@@ -14,22 +14,17 @@ object QuickNoteDispatcher {
       return
     }
 
-    val screenActiveAndUnlocked = isScreenOnAndUnlocked(appContext)
-    if (screenActiveAndUnlocked) {
-      if (
-        QuickNotePrefs.isNotchPopupEnabled(appContext) &&
-          QuickNotePrefs.hasOverlayPermission(appContext)
-      ) {
-        QuickNoteOverlayController.show(appContext, transaction)
-      } else if (QuickNotePrefs.isScreenOffNotificationEnabled(appContext)) {
-        QuickNoteNotifier.showTransactionNotification(appContext, transaction)
-      }
-    } else {
-      if (QuickNotePrefs.isScreenOffNotificationEnabled(appContext)) {
-        QuickNoteNotifier.showTransactionNotification(appContext, transaction)
-      }
+    if (canShowOverlay(appContext)) {
+      QuickNoteOverlayController.show(appContext, transaction)
+    } else if (QuickNotePrefs.isScreenOffNotificationEnabled(appContext)) {
+      QuickNoteNotifier.showTransactionNotification(appContext, transaction)
     }
   }
+
+  fun canShowOverlay(context: Context): Boolean =
+    isScreenOnAndUnlocked(context) &&
+      QuickNotePrefs.isNotchPopupEnabled(context) &&
+      QuickNotePrefs.hasOverlayPermission(context)
 
   fun isScreenOnAndUnlocked(context: Context): Boolean {
     val powerManager = context.getSystemService(PowerManager::class.java)

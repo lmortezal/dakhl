@@ -10,6 +10,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -38,6 +39,93 @@ class QuickNoteLogicTest {
     val triggerAfter =
       NightlyReminderScheduler.nextReminderTriggerMillis(after2100.toInstant().toEpochMilli(), tehran)
     assertEquals(expectedTomorrow, triggerAfter)
+  }
+
+  @Test
+  fun keepsOverdueReminderFromTodayInsteadOfSkippingToTomorrow() {
+    val tehran = ZoneId.of("Asia/Tehran")
+    val scheduled = ZonedDateTime.of(2026, 12, 30, 21, 0, 0, 0, tehran)
+    val scheduledMillis = scheduled.toInstant().toEpochMilli()
+
+    val processStart = scheduled.plusMinutes(3).toInstant().toEpochMilli()
+    assertEquals(
+      scheduledMillis,
+      NightlyReminderScheduler.resolveTriggerMillis(processStart, scheduledMillis, tehran),
+    )
+  }
+
+  @Test
+  fun schedulesNextReminderWhenNothingIsOverdueToday() {
+    val tehran = ZoneId.of("Asia/Tehran")
+    val today2100 = ZonedDateTime.of(2026, 12, 30, 21, 0, 0, 0, tehran)
+    val tomorrow2100 = today2100.plusDays(1).toInstant().toEpochMilli()
+    val lateEvening = today2100.plusHours(1).toInstant().toEpochMilli()
+    val morning = today2100.minusHours(12).toInstant().toEpochMilli()
+
+    // Nothing recorded yet, e.g. the first start after installing or updating
+    assertEquals(
+      tomorrow2100,
+      NightlyReminderScheduler.resolveTriggerMillis(lateEvening, null, tehran),
+    )
+    // Today's reminder already ran, so tomorrow's is on record
+    assertEquals(
+      tomorrow2100,
+      NightlyReminderScheduler.resolveTriggerMillis(lateEvening, tomorrow2100, tehran),
+    )
+    // Yesterday's reminder was missed, e.g. the phone was off overnight
+    assertEquals(
+      today2100.toInstant().toEpochMilli(),
+      NightlyReminderScheduler.resolveTriggerMillis(
+        morning,
+        today2100.minusDays(1).toInstant().toEpochMilli(),
+        tehran,
+      ),
+    )
+  }
+
+  @Test
+  fun queuesNewTransactionOnlyBehindRealNoteInProgress() {
+    assertTrue(
+      shouldQueueBehindOpenPill(
+        openIsExpanded = true,
+        openIsPreview = false,
+      )
+    )
+    assertFalse(
+      shouldQueueBehindOpenPill(
+        openIsExpanded = false,
+        openIsPreview = false,
+      )
+    )
+    assertFalse(
+      shouldQueueBehindOpenPill(
+        openIsExpanded = true,
+        openIsPreview = true,
+      )
+    )
+  }
+
+  @Test
+  fun loadsTransactionByIdRegardlessOfMonth() = runTest {
+    val repo = RoomHesabRepository(InMemoryHesabDao())
+    val saved =
+      repo.saveParsedSmsTransactionAndGetEntity(
+        ParsedBankSms(
+          amountRial = 900_000L,
+          type = TransactionType.EXPENSE,
+          suggestedCategoryName = "خرید",
+          note = "ملت • پیامک خودکار",
+          epochDay = 20_500L,
+          smsHash = "open-by-id-hash",
+          bankName = "ملت",
+          timestampMillis = 1_771_200_000_000L,
+        )
+      )!!
+
+    val loaded = repo.getTransactionWithCategory(saved.id)
+    assertEquals(saved, loaded?.transaction)
+    assertEquals(saved.categoryId, loaded?.category?.id)
+    assertNull(repo.getTransactionWithCategory(saved.id + 1))
   }
 
   @Test

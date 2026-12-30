@@ -54,6 +54,8 @@ interface HesabRepository {
 
   suspend fun saveParsedSmsTransactionAndGetEntity(parsed: ParsedBankSms): TransactionEntity? = null
 
+  suspend fun getTransactionWithCategory(transactionId: Long): TransactionWithCategory? = null
+
   suspend fun updateTransactionNote(transactionId: Long, note: String): Boolean = false
 
   suspend fun getUnnotedTransactionsForDay(epochDay: Long): List<TransactionEntity> = emptyList()
@@ -171,6 +173,9 @@ class RoomHesabRepository(private val dao: HesabDao) : HesabRepository {
       }
       saved
     }
+
+  override suspend fun getTransactionWithCategory(transactionId: Long): TransactionWithCategory? =
+    dao.getTransactionWithCategoryById(transactionId)
 
   override suspend fun updateTransactionNote(transactionId: Long, note: String): Boolean =
     smsImportMutex.withLock {

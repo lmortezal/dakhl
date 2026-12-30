@@ -61,6 +61,10 @@ interface HesabDao {
   @Query("SELECT * FROM transactions WHERE id = :id LIMIT 1")
   suspend fun getTransactionById(id: Long): TransactionEntity?
 
+  @Transaction
+  @Query("SELECT * FROM transactions WHERE id = :id LIMIT 1")
+  suspend fun getTransactionWithCategoryById(id: Long): TransactionWithCategory?
+
   @Query("SELECT * FROM transactions WHERE epochDay = :epochDay ORDER BY createdAtMillis DESC")
   suspend fun getTransactionsForEpochDay(epochDay: Long): List<TransactionEntity>
 
