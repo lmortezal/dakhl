@@ -76,7 +76,6 @@ import com.hesab.app.data.local.CategoryEntity
 import com.hesab.app.data.local.TransactionEntity
 import com.hesab.app.data.local.TransactionWithCategory
 import com.hesab.app.data.model.TransactionType
-import com.hesab.app.quicknote.QuickNotePrefs
 import com.hesab.app.stt.SpeechToText
 import com.hesab.app.stt.Transcript
 import com.hesab.app.stt.VoiceNoteListener
@@ -152,7 +151,6 @@ fun TransactionSheet(
   val isEditing = initial != null
   val context = LocalContext.current
   val colors = AppleTheme.colors
-  val isVoiceEnabled = remember { QuickNotePrefs.isVoiceNoteEnabled(context) }
   var recording by remember { mutableStateOf<VoiceRecording?>(null) }
   var voicePhase by remember { mutableStateOf<VoicePhase?>(null) }
   var voiceError by remember { mutableStateOf<String?>(null) }
@@ -701,32 +699,30 @@ fun TransactionSheet(
                 },
               )
             }
-            if (isVoiceEnabled) {
-              val isActive = voicePhase != null
-              val micTint = if (isActive) Color.White else colors.systemBlue
-              val micBg =
-                if (isActive) colors.systemRed else colors.systemBlue.copy(alpha = 0.14f)
-              Box(
-                modifier =
-                  Modifier.size(38.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(micBg)
-                    .clickable {
-                      if (SpeechToText.hasRecordAudioPermission(context)) {
-                        startOrStopVoice()
-                      } else {
-                        recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                      }
-                    },
-                contentAlignment = Alignment.Center,
-              ) {
-                Icon(
-                  imageVector = if (isActive) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                  contentDescription = if (isActive) "توقف ضبط" else "یادداشت صوتی آفلاین",
-                  tint = micTint,
-                  modifier = Modifier.size(20.dp),
-                )
-              }
+            val isActive = voicePhase != null
+            val micTint = if (isActive) Color.White else colors.systemBlue
+            val micBg =
+              if (isActive) colors.systemRed else colors.systemBlue.copy(alpha = 0.14f)
+            Box(
+              modifier =
+                Modifier.size(38.dp)
+                  .clip(RoundedCornerShape(12.dp))
+                  .background(micBg)
+                  .clickable {
+                    if (SpeechToText.hasRecordAudioPermission(context)) {
+                      startOrStopVoice()
+                    } else {
+                      recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                  },
+              contentAlignment = Alignment.Center,
+            ) {
+              Icon(
+                imageVector = if (isActive) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                contentDescription = if (isActive) "توقف ضبط" else "یادداشت صوتی آفلاین",
+                tint = micTint,
+                modifier = Modifier.size(20.dp),
+              )
             }
           }
           val statusMsg =

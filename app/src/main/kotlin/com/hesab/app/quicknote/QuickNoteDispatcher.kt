@@ -9,11 +9,9 @@ import com.hesab.app.data.model.TransactionType
 object QuickNoteDispatcher {
 
   fun onTransactionCaptured(context: Context, transaction: TransactionEntity) {
-    val appContext = context.applicationContext
-    if (QuickNotePrefs.isExpensesOnly(appContext) && transaction.type != TransactionType.EXPENSE) {
-      return
-    }
+    if (transaction.type != TransactionType.EXPENSE) return
 
+    val appContext = context.applicationContext
     if (canShowOverlay(appContext)) {
       QuickNoteOverlayController.show(appContext, transaction)
     } else if (QuickNotePrefs.isScreenOffNotificationEnabled(appContext)) {

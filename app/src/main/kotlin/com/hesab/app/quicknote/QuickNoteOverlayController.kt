@@ -50,10 +50,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
-/** An expanded pill may hold a note in progress, so new transactions must wait for it. */
-internal fun shouldQueueBehindOpenPill(openIsExpanded: Boolean, openIsPreview: Boolean): Boolean =
-  openIsExpanded && !openIsPreview
-
 /**
  * Displays a compact pill below the camera cutout at the top of the screen when a
  * bank transaction arrives while the phone is unlocked. Tapping the pill expands an inline Persian
@@ -70,12 +66,11 @@ object QuickNoteOverlayController {
   private class Pill(
     val root: View,
     val transaction: TransactionEntity,
-    val isPreview: Boolean,
   ) {
     var isExpanded = false
 
     /** Whether the transaction should get a notification if this pill goes away unanswered. */
-    var needsFallback = !isPreview
+    var needsFallback = true
 
     /** The voice note being recorded in this pill. */
     var recording: VoiceRecording? = null
@@ -89,24 +84,19 @@ object QuickNoteOverlayController {
     }
   }
 
-  private class PendingPill(val transaction: TransactionEntity, val isPreview: Boolean)
-
   private var currentPill: Pill? = null
-  private val pendingPills = ArrayDeque<PendingPill>()
+  private val pendingTransactions = ArrayDeque<TransactionEntity>()
   private var autoDismissRunnable: Runnable? = null
 
-  fun show(
-    context: Context,
-    transaction: TransactionEntity,
-    isPreview: Boolean = false,
-  ) {
+  fun show(context: Context, transaction: TransactionEntity) {
     val appContext = context.applicationContext
     if (!QuickNotePrefs.hasOverlayPermission(appContext)) return
 
     mainHandler.post {
       currentPill?.let { open ->
-        if (shouldQueueBehindOpenPill(open.isExpanded, open.isPreview)) {
-          pendingPills.addLast(PendingPill(transaction, isPreview))
+        // It may hold a note in progress, so new transactions must wait for it
+        if (open.isExpanded) {
+          pendingTransactions.addLast(transaction)
           return@post
         }
         removePill(appContext, open)
@@ -153,7 +143,7 @@ object QuickNoteOverlayController {
           clipToPadding = false
           clipChildren = false
         }
-      val pill = Pill(rootWrapper, transaction, isPreview)
+      val pill = Pill(rootWrapper, transaction)
 
       val cardBackground =
         GradientDrawable().apply {
@@ -225,9 +215,7 @@ object QuickNoteOverlayController {
         },
       )
 
-      val voiceAvailable =
-        QuickNotePrefs.isVoiceNoteEnabled(appContext) &&
-          SpeechToText.hasRecordAudioPermission(appContext)
+      val voiceAvailable = SpeechToText.hasRecordAudioPermission(appContext)
 
       val collapsedMicBtn =
         TextView(appContext).apply {
@@ -416,7 +404,7 @@ object QuickNoteOverlayController {
           marginEnd = dp(8)
         },
       )
-      if (!isPreview && transaction.id > 0L) {
+      if (transaction.id > 0L) {
         actionsRow.addView(
           openFullBtn,
           LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
@@ -523,7 +511,7 @@ object QuickNoteOverlayController {
         val imm = appContext.getSystemService(InputMethodManager::class.java)
         imm?.hideSoftInputFromWindow(noteInput.windowToken, 0)
 
-        if (!isPreview && transaction.id > 0L) {
+        if (transaction.id > 0L) {
           val app = appContext as? HesabApplication
           if (app != null) {
             ioScope.launch {
@@ -535,8 +523,6 @@ object QuickNoteOverlayController {
 
         collapsedRow.visibility = View.GONE
         expandedContainer.visibility = View.GONE
-        savedFeedbackView.text =
-          if (isPreview) "تست ذخیره شد: «$text» ✓" else "یادداشت ذخیره شد ✓"
         savedFeedbackView.visibility = View.VISIBLE
         layoutParams.flags =
           WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -702,7 +688,7 @@ object QuickNoteOverlayController {
           mainHandler.postDelayed(dismissTask, AUTO_DISMISS_MS)
         }
         .onFailure {
-          if (!isPreview) postFallbackNotification(appContext, transaction)
+          postFallbackNotification(appContext, transaction)
           showNextPending(appContext)
         }
     }
@@ -712,7 +698,7 @@ object QuickNoteOverlayController {
   private fun dismissAnimated(context: Context, pill: Pill, fallbackToNotification: Boolean) {
     if (currentPill !== pill) return
     cancelAutoDismiss()
-    pill.needsFallback = fallbackToNotification && !pill.isPreview
+    pill.needsFallback = fallbackToNotification
     pill.root
       .animate()
       .alpha(0f)
@@ -745,12 +731,12 @@ object QuickNoteOverlayController {
   /** Shows the next queued transaction, or notifies about it if a pill can't be shown anymore. */
   private fun showNextPending(context: Context) {
     while (true) {
-      val next = pendingPills.removeFirstOrNull() ?: return
+      val next = pendingTransactions.removeFirstOrNull() ?: return
       if (QuickNoteDispatcher.canShowOverlay(context)) {
-        show(context, next.transaction, next.isPreview)
+        show(context, next)
         return
       }
-      if (!next.isPreview) postFallbackNotification(context, next.transaction)
+      postFallbackNotification(context, next)
     }
   }
 

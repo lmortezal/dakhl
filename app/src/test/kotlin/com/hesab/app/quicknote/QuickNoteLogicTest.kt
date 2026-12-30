@@ -84,28 +84,6 @@ class QuickNoteLogicTest {
   }
 
   @Test
-  fun queuesNewTransactionOnlyBehindRealNoteInProgress() {
-    assertTrue(
-      shouldQueueBehindOpenPill(
-        openIsExpanded = true,
-        openIsPreview = false,
-      )
-    )
-    assertFalse(
-      shouldQueueBehindOpenPill(
-        openIsExpanded = false,
-        openIsPreview = false,
-      )
-    )
-    assertFalse(
-      shouldQueueBehindOpenPill(
-        openIsExpanded = true,
-        openIsPreview = true,
-      )
-    )
-  }
-
-  @Test
   fun loadsTransactionByIdRegardlessOfMonth() = runTest {
     val repo = RoomHesabRepository(InMemoryHesabDao())
     val saved =

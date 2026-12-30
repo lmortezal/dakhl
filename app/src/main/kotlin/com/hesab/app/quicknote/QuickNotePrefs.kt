@@ -15,8 +15,6 @@ object QuickNotePrefs {
   private const val KEY_SCREEN_OFF_NOTIFICATION_ENABLED = "screen_off_notification_enabled"
   private const val KEY_NIGHTLY_REMINDER_ENABLED = "nightly_reminder_enabled"
   private const val KEY_NIGHTLY_REMINDER_TRIGGER = "nightly_reminder_trigger_millis"
-  private const val KEY_EXPENSES_ONLY = "quick_note_expenses_only"
-  private const val KEY_VOICE_NOTE_ENABLED = "quick_note_voice_enabled"
 
   const val NIGHTLY_REMINDER_HOUR = 21
   const val NIGHTLY_REMINDER_MINUTE = 0
@@ -73,32 +71,6 @@ object QuickNotePrefs {
       .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
       .edit()
       .putLong(KEY_NIGHTLY_REMINDER_TRIGGER, triggerMillis ?: -1L)
-      .apply()
-  }
-
-  fun isExpensesOnly(context: Context): Boolean =
-    context
-      .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-      .getBoolean(KEY_EXPENSES_ONLY, true)
-
-  fun setExpensesOnly(context: Context, expensesOnly: Boolean) {
-    context
-      .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-      .edit()
-      .putBoolean(KEY_EXPENSES_ONLY, expensesOnly)
-      .apply()
-  }
-
-  fun isVoiceNoteEnabled(context: Context): Boolean =
-    context
-      .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-      .getBoolean(KEY_VOICE_NOTE_ENABLED, true)
-
-  fun setVoiceNoteEnabled(context: Context, enabled: Boolean) {
-    context
-      .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-      .edit()
-      .putBoolean(KEY_VOICE_NOTE_ENABLED, enabled)
       .apply()
   }
 

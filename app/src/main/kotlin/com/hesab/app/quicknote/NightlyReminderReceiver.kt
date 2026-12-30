@@ -30,15 +30,12 @@ class NightlyReminderReceiver : BroadcastReceiver() {
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
           try {
             val todayEpochDay = LocalDate.now().toEpochDay()
-            val allUnnoted = app.repository.getUnnotedTransactionsForDay(todayEpochDay)
-            val filtered =
-              if (QuickNotePrefs.isExpensesOnly(appContext)) {
-                allUnnoted.filter { it.type == TransactionType.EXPENSE }
-              } else {
-                allUnnoted
+            val unnotedExpenses =
+              app.repository.getUnnotedTransactionsForDay(todayEpochDay).filter {
+                it.type == TransactionType.EXPENSE
               }
-            if (filtered.isNotEmpty()) {
-              QuickNoteNotifier.showNightlyReminderNotification(appContext, filtered)
+            if (unnotedExpenses.isNotEmpty()) {
+              QuickNoteNotifier.showNightlyReminderNotification(appContext, unnotedExpenses)
             }
           } finally {
             pendingResult.finish()

@@ -29,19 +29,6 @@ object SpeechToText {
     ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
       PackageManager.PERMISSION_GRANTED
 
-  /** Loads the model ahead of time, so the first recording shows text sooner. */
-  fun prepare(context: Context) {
-    if (!SpeechLibrary.isAvailable || SpeechModel.isLoaded) return
-    val appContext = context.applicationContext
-    scope.launch(recognitionThread) {
-      try {
-        SpeechModel.load(appContext)
-      } catch (e: SpeechException) {
-        Log.w(TAG, "Model not loaded ahead of time", e)
-      }
-    }
-  }
-
   /**
    * Starts recording. Returns null if it can't, after calling [VoiceNoteListener.onEnded] with the reason.
    * Set [outsideApp] when no Dakhl screen is open: Android then needs a foreground service to let the
