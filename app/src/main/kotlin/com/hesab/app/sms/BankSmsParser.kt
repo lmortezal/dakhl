@@ -82,6 +82,8 @@ object BankSmsParser {
       "قبض پایان دوره",
       "بدهی دوره",
       "سررسید",
+      "موعد پرداخت",
+      "موعد قسط",
     )
 
   private val COMPLETED_TX_KEYWORDS =
@@ -99,6 +101,7 @@ object BankSmsParser {
       "انتقال وجه",
       "کارت به کارت",
       "بدهکار",
+      "حساب شما پرید",
     )
 
   private val INCOME_KEYWORDS =
@@ -110,6 +113,8 @@ object BankSmsParser {
       "بستانکار",
       "سود سپرده",
       "حقوق",
+      "حساب شما نشست",
+      "انتقال به محلی",
     )
 
   private val BALANCE_LINE_KEYWORDS =
@@ -174,8 +179,20 @@ object BankSmsParser {
 
   private val GREGORIAN_YEAR_REGEX = Regex("""20[23]\d""")
 
-  /** A stated account balance, which bank messages have and advertising doesn't. */
-  private val BALANCE_REGEX = Regex("""(?:مانده|موجودی)[^\d\n]{0,20}\d""")
+  /** A stated account balance, which bank messages have and advertising doesn't. Some banks mask it. */
+  private val BALANCE_REGEX = Regex("""(?:مانده|موجودی)[^\d\n*]{0,20}(?:\d|\*{4,})""")
+
+  /** Text whose digits are never an amount: links, phone numbers, masked numbers and dates like "1009 - 11:32". */
+  private val LOOK_ALIKE_REGEX =
+    Regex(
+      """https?://\S+|\+98\d{6,}|(?<![\d,٬.])\d[\d/]*\*{2,}[\d/*]*|(?<!\d)(?:0\d|1[0-2])[0-3]\d\s*-\s*\d{1,2}:\d{2}"""
+    )
+
+  /** Account numbers and dates such as "210.800.1234567.1", "140-850-1234567-1" or "1405/10/09". */
+  private val REFERENCE_REGEX = Regex("""(?<![\d,٬.])\d+(?:[.\-/*x]+\d+){2,}(?![\d,٬])""")
+  private val DOT_GROUPED_REGEX = Regex("""\d{1,3}(?:\.\d{3})+""")
+
+  private val SIGNED_AMOUNT_REGEX = Regex("""\d{1,3}(?:[,٬]\d{3})+[+-](?=\s|$)""")
 
   private val EXPLICIT_BANK_ALIASES =
     listOf(
@@ -201,7 +218,7 @@ object BankSmsParser {
       "بانک دی" to listOf("بانک دی", "daybank", "day bank"),
       "بانک گردشگری" to listOf("بانک گردشگری", "tourismbank", "tourism bank", "gardeshgari"),
       "بانک مهر ایران" to
-        listOf("بانک مهر ایران", "قرض الحسنه مهر", "مهر ایران", "mehriran", "qmb"),
+        listOf("بانک مهر ایران", "قرض الحسنه مهر", "مهر ایران", "mehriran", "qmehriran", "qmb"),
       "بانک رسالت" to listOf("بانک رسالت", "قرض الحسنه رسالت", "resalat", "rqbank"),
       "بانک کارآفرین" to listOf("بانک کارآفرین", "کارآفرین", "karafarin"),
       "پست بانک" to listOf("پست بانک", "postbank", "post bank"),
@@ -252,6 +269,9 @@ object BankSmsParser {
       "300099" to "بانک سینا",
       "200041" to "بانک مهر ایران",
       "300041" to "بانک مهر ایران",
+      "700717" to "بانک ملی",
+      "6715000" to "بانک سپه",
+      "9999987641" to "بلوبانک",
       "200042" to "بانک رسالت",
       "300042" to "بانک رسالت",
     )
@@ -318,6 +338,14 @@ object BankSmsParser {
       "بانک سرمایه" to "سرمایه",
     )
 
+  /** An amount, with its direction if the bank showed it as a sign. */
+  private class Amount(val rial: Long, val signedType: TransactionType?, val isFormatted: Boolean)
+
+  private val PERSON_NAMES = setOf("saman", "سامان", "سینا")
+
+  /** How Blu titles its messages. */
+  private const val BLU_TITLE = "بلو"
+
   private val CARD_CANDIDATE_REGEX = Regex("""(?<!\d)(\d{4}[-\s]?\d{2,4}(?:[-\s*]?\d{0,4}){1,3})(?!\d)""")
 
   private val NUMBER_REGEX = Regex("""([+-]?)\s*(\d{1,3}(?:[,٬\.]\d{3})+(?!\d)|\d{4,12})""")
@@ -327,6 +355,7 @@ object BankSmsParser {
     body: String,
     timestampMillis: Long,
     zoneId: ZoneId = ZoneId.systemDefault(),
+    origin: MessageOrigin = MessageOrigin.UNVERIFIED,
   ): ParsedBankSms? {
     val normalizedBody = normalizePersian(body)
     val normalizedSender = normalizePersian(sender)
@@ -338,9 +367,19 @@ object BankSmsParser {
     }
 
     // Some account messages carry the footer too, but those state a balance
-    if (AD_FOOTER_REGEX.containsMatchIn(lowerBody) && !BALANCE_REGEX.containsMatchIn(lowerBody)) {
-      return null
-    }
+    val statesBalance = BALANCE_REGEX.containsMatchIn(lowerBody)
+    if (AD_FOOTER_REGEX.containsMatchIn(lowerBody) && !statesBalance) return null
+
+    val isTransaction =
+      BankMessageClassifier.isCompletedTransaction(
+        text = lowerBody,
+        origin = origin,
+        normalizedSender = SmsSenderFilter.normalizeSender(sender),
+        senderIsBank = isBankSender(normalizedSender),
+        opensWithBankName = opensWithBankName(lowerBody),
+        statesBalance = statesBalance,
+      )
+    if (!isTransaction) return null
 
     // Reject unpaid bill notices / invoice reminders (e.g. "قبض شما صادر شد", "قابل پرداخت")
     if (UNPAID_BILL_NOTICE_KEYWORDS.any { lowerBody.contains(it) }) {
@@ -348,9 +387,10 @@ object BankSmsParser {
       if (!hasCompletedTxWord) return null
     }
 
-    val type = detectTransactionType(lowerBody) ?: return null
-    val amountRial = extractAmountRial(normalizedBody) ?: return null
+    val amount = extractAmount(normalizedBody, statesBalance) ?: return null
+    val amountRial = amount.rial
     if (amountRial < 1_000L) return null
+    val type = amount.signedType ?: detectTransactionType(lowerBody) ?: return null
 
     val bankName = detectBankName(normalizedSender, lowerBody)
     val suggestedCategory = guessCategoryName(lowerBody, type)
@@ -395,7 +435,11 @@ object BankSmsParser {
     return sb.toString()
   }
 
-  private fun detectTransactionType(lowerBody: String): TransactionType? {
+  private fun detectTransactionType(lowerBody: String): TransactionType? =
+    // "بازپرداخت" can be a refund or a loan payment, so let the other words decide first
+    typeFromKeywords(lowerBody.replace("بازپرداخت", " ")) ?: typeFromKeywords(lowerBody)
+
+  private fun typeFromKeywords(lowerBody: String): TransactionType? {
     // Check explicit signed transaction lines first (e.g., "انتقال: -500,000" or "+500,000")
     val hasExpense = EXPENSE_KEYWORDS.any { lowerBody.contains(it) }
     val hasIncome = INCOME_KEYWORDS.any { lowerBody.contains(it) }
@@ -413,31 +457,34 @@ object BankSmsParser {
     }
   }
 
-  private fun extractAmountRial(normalizedBody: String): Long? {
-    val lines = normalizedBody.lines().map { it.trim() }.filter { it.isNotEmpty() }
+  private fun extractAmount(normalizedBody: String, statesBalance: Boolean): Amount? {
+    val lines = hideLookAlikes(normalizedBody).lines().map { it.trim() }.filter { it.isNotEmpty() }
     val bodyUsesToman =
       (normalizedBody.contains("تومان") || normalizedBody.contains("تومن")) &&
         !normalizedBody.contains("ریال")
-    val statesBalance = BALANCE_REGEX.containsMatchIn(normalizedBody)
+    val candidates = lines.filterNot { isBalanceOrMetadataLine(it) }
 
-    // Pass 1: Look for numbers on lines with transaction/amount keywords (skipping balance lines)
-    for (line in lines) {
-      if (isBalanceOrMetadataLine(line)) continue
+    // Pass 1: Look for numbers on lines with transaction/amount keywords
+    for (line in candidates) {
       if (AMOUNT_LINE_KEYWORDS.any { line.contains(it) }) {
         val parsed = extractFirstAmountFromLine(line, bodyUsesToman, statesBalance)
         if (parsed != null) return parsed
       }
     }
 
-    // Pass 2: Any non-balance line with a formatted number
-    for (line in lines) {
-      if (isBalanceOrMetadataLine(line)) continue
-      val parsed = extractFirstAmountFromLine(line, bodyUsesToman, statesBalance)
-      if (parsed != null) return parsed
-    }
-
-    return null
+    // Pass 2: Any other line, preferring numbers that are written like amounts
+    val others =
+      candidates.mapNotNull { extractFirstAmountFromLine(it, bodyUsesToman, statesBalance) }
+    return others.firstOrNull { it.isFormatted } ?: others.firstOrNull()
   }
+
+  /** Replaces them with "#" instead of spaces, so a dash before a date doesn't look like a minus sign. */
+  private fun hideLookAlikes(text: String): String =
+    text
+      .replace(LOOK_ALIKE_REGEX) { "#".repeat(it.value.length) }
+      .replace(REFERENCE_REGEX) {
+        if (DOT_GROUPED_REGEX.matches(it.value)) it.value else "#".repeat(it.value.length)
+      }
 
   private fun isBalanceOrMetadataLine(line: String): Boolean {
     val hasBalanceWord = BALANCE_LINE_KEYWORDS.any { line.contains(it) }
@@ -445,14 +492,33 @@ object BankSmsParser {
     // If the same line has BOTH "برداشت" and "مانده" (single-line SMS), don't skip the whole line
     val hasTxWord =
       EXPENSE_KEYWORDS.any { line.contains(it) } || INCOME_KEYWORDS.any { line.contains(it) }
-    return !hasTxWord
+    if (hasTxWord) return false
+    // Some banks write the direction only as a sign, e.g. "پایا: 500,000+ حساب: 12345 مانده: ..."
+    val signedAmount = SIGNED_AMOUNT_REGEX.find(line) ?: return true
+    val balanceStart = line.indexOfAny(listOf("مانده", "موجودی"))
+    return balanceStart in 0 until signedAmount.range.first
+  }
+
+  /** "+" means money came in. "-" can also be a separator, as in "واریز-500,000". */
+  private fun typeFromSign(line: String, match: MatchResult): TransactionType? {
+    val (sign, number) = match.destructured
+    val end = match.range.last + 1
+    val isLeading = sign.isNotEmpty() && match.value.length == sign.length + number.length
+    val isTrailing = line.getOrNull(end + 1)?.isWhitespace() ?: true
+    val signs = listOfNotNull(sign.firstOrNull().takeIf { isLeading }, line.getOrNull(end).takeIf { isTrailing })
+    val before = line.substring(0, match.range.first)
+    return when {
+      '+' in signs -> TransactionType.INCOME
+      '-' in signs && INCOME_KEYWORDS.none { before.contains(it) } -> TransactionType.EXPENSE
+      else -> null
+    }
   }
 
   private fun extractFirstAmountFromLine(
     line: String,
     defaultToman: Boolean,
     statesBalance: Boolean,
-  ): Long? {
+  ): Amount? {
     // If a single-line SMS contains "مانده" or "موجودی", only inspect text before it
     val cutIndex =
       listOf("مانده", "موجودی")
@@ -461,7 +527,7 @@ object BankSmsParser {
     val candidateText = if (cutIndex != null) line.substring(0, cutIndex) else line
 
     val matches = NUMBER_REGEX.findAll(candidateText).toList()
-    var fallbackAmount: Long? = null
+    var fallback: Amount? = null
 
     for (match in matches) {
       val rawNumber = match.groupValues[2]
@@ -518,14 +584,15 @@ object BankSmsParser {
       val amountRial = if (lineIsToman) value * 10L else value
 
       // Prefer numbers explicitly formatted with separators or an immediate currency unit
+      val signedType = typeFromSign(candidateText, match)
       if (hasSeparator || hasImmediateCurrency) {
-        return amountRial
+        return Amount(amountRial, signedType, isFormatted = true)
       }
-      if (fallbackAmount == null) {
-        fallbackAmount = amountRial
+      if (fallback == null) {
+        fallback = Amount(amountRial, signedType, isFormatted = signedType != null)
       }
     }
-    return fallbackAmount
+    return fallback
   }
 
   /**
@@ -552,9 +619,27 @@ object BankSmsParser {
     return lastNonAmountIdx > lastAmountIdx
   }
 
+  private fun isBankSender(normalizedSender: String): Boolean {
+    if (detectBankName(normalizedSender, "") == null) return false
+    // Notifications show contact names, and some banks share theirs with people
+    val sender = normalizedSender.lowercase()
+    val mayBePerson = sender.split(Regex("""\s+""")).any { it in PERSON_NAMES }
+    return !mayBePerson || sender.contains("bank") || sender.contains("بانک")
+  }
+
+  private fun opensWithBankName(lowerBody: String): Boolean {
+    val opening = lowerBody.trimStart { !it.isLetterOrDigit() }.lineSequence().first().take(40)
+    return opening.trim() == BLU_TITLE ||
+      EXPLICIT_BANK_ALIASES.any { (_, aliases) -> aliases.any { opening.startsWith(it) } } ||
+      (opening.startsWith("بانک ") && detectBankName("", opening) != null)
+  }
+
   private fun detectBankName(normalizedSender: String, lowerBody: String): String? {
     val senderLower = normalizedSender.lowercase()
     val combined = "$senderLower $lowerBody"
+
+    bankFromSenderName(senderLower)?.let { return it }
+    if (lowerBody.lineSequence().first().trim() == BLU_TITLE) return "بلوبانک"
 
     // 1. Explicit full Persian bank names & word-bounded English sender/brand aliases
     for ((displayName, aliases) in EXPLICIT_BANK_ALIASES) {
@@ -564,9 +649,11 @@ object BankSmsParser {
     }
 
     // 2. Known Iranian bank SMS numeric short codes
-    val senderDigits = normalizeDigits(normalizedSender).removePrefix("0098").removePrefix("98")
+    val senderDigits = normalizeDigits(normalizedSender).removePrefix("0098").removePrefix("98").trimStart('0')
     if (senderDigits.isNotEmpty()) {
-      SHORT_CODE_BANKS[senderDigits]?.let { return it }
+      // Some operators add the country code twice, e.g. +9898200014
+      val bank = SHORT_CODE_BANKS[senderDigits] ?: SHORT_CODE_BANKS[senderDigits.removePrefix("98")]
+      if (bank != null) return bank
     }
 
     // 3. Shaparak 6/8-digit card BIN prefixes in the SMS body (e.g. 6104-33**-****-1234)
@@ -589,6 +676,20 @@ object BankSmsParser {
 
     return null
   }
+
+  /** Matches names such as "BankSaderat", "PARSIANBANK" and "Bank Shahr", however they are written. */
+  private fun bankFromSenderName(senderLower: String): String? {
+    if (!senderLower.contains("bank")) return null
+    val key = bankNameKey(senderLower)
+    if (key.isEmpty()) return null
+    return EXPLICIT_BANK_ALIASES.firstOrNull { (_, aliases) ->
+        aliases.any { bankNameKey(it) == key }
+      }
+      ?.first
+  }
+
+  private fun bankNameKey(name: String): String =
+    name.filter { it in 'a'..'z' || it in '0'..'9' }.removePrefix("bank").removeSuffix("bank")
 
   private fun containsBankAlias(text: String, alias: String): Boolean {
     val isAscii = alias.all { it.code < 128 }

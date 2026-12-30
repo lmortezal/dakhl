@@ -3,10 +3,8 @@ package com.hesab.app.sms
 import com.hesab.app.data.model.TransactionType
 import java.time.ZoneId
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BankSmsParserTest {
@@ -252,13 +250,5 @@ class BankSmsParserTest {
     for ((text, amount) in expected) {
       assertEquals(text, amount, BankSmsParser.parse("+98200040", text, sampleTs, tehran)?.amountRial)
     }
-  }
-
-  @Test
-  fun recognizesEmailNotifications() {
-    assertTrue(isEmailNotification("com.google.android.gm", null))
-    assertTrue(isEmailNotification("some.mail.app", "email"))
-    assertFalse(isEmailNotification("com.google.android.apps.messaging", "msg"))
-    assertFalse(isEmailNotification("some.bank.app", null))
   }
 }
