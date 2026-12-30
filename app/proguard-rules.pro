@@ -22,5 +22,5 @@
 -keep class com.hesab.app.CategoriesRoute { *; }
 -keep class com.hesab.app.AnalyticsRoute { *; }
 
-# Keep TinyASR JNI bridge
--keep class com.hesab.app.stt.TinyAsrNative { *; }
+# native/tinyasr_jni.c looks these up by name
+-keep class com.hesab.app.stt.SpeechLibrary { *; }

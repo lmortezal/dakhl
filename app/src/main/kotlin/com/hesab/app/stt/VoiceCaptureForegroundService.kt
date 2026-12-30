@@ -22,12 +22,6 @@ class VoiceCaptureForegroundService : Service() {
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-    if (intent?.action == ACTION_STOP) {
-      stopForeground(STOP_FOREGROUND_REMOVE)
-      stopSelf()
-      return START_NOT_STICKY
-    }
-
     ensureChannel(this)
     val notification =
       NotificationCompat.Builder(this, CHANNEL_ID)
@@ -48,10 +42,14 @@ class VoiceCaptureForegroundService : Service() {
     } else {
       startForeground(NOTIFICATION_ID, notification)
     }
+    running = this
+    // The recording may have ended before the service got here.
+    if (!needed) stopSelf()
     return START_NOT_STICKY
   }
 
   override fun onDestroy() {
+    if (running === this) running = null
     stopForeground(STOP_FOREGROUND_REMOVE)
     super.onDestroy()
   }
@@ -59,19 +57,26 @@ class VoiceCaptureForegroundService : Service() {
   companion object {
     private const val CHANNEL_ID = "dakhl_voice_capture"
     private const val NOTIFICATION_ID = 49100
-    private const val ACTION_START = "com.hesab.app.stt.ACTION_START_MIC_FGS"
-    private const val ACTION_STOP = "com.hesab.app.stt.ACTION_STOP_MIC_FGS"
+
+    // Main thread only, like the service's own callbacks.
+    private var needed = false
+    private var running: VoiceCaptureForegroundService? = null
 
     fun start(context: Context) {
-      val intent =
-        Intent(context, VoiceCaptureForegroundService::class.java).apply { action = ACTION_START }
+      needed = true
+      val intent = Intent(context, VoiceCaptureForegroundService::class.java)
       runCatching { ContextCompat.startForegroundService(context, intent) }
     }
 
-    fun stop(context: Context) {
-      val intent =
-        Intent(context, VoiceCaptureForegroundService::class.java).apply { action = ACTION_STOP }
-      runCatching { context.stopService(intent) }
+    /**
+     * Android kills the app if a service is stopped between startForegroundService and startForeground,
+     * so a service that is still starting stops itself instead.
+     */
+    fun stop() {
+      needed = false
+      running?.stopSelf()
+      // From here on, only a service started later may be stopped.
+      running = null
     }
 
     private fun ensureChannel(context: Context) {

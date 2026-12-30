@@ -72,7 +72,7 @@ import com.hesab.app.quicknote.QuickNoteNotifier
 import com.hesab.app.quicknote.QuickNoteOverlayController
 import com.hesab.app.quicknote.QuickNotePrefs
 import com.hesab.app.sms.AutoTrackPrefs
-import com.hesab.app.stt.TinyAsrEngine
+import com.hesab.app.stt.SpeechToText
 import com.hesab.app.sms.BankSmsParser
 import com.hesab.app.sms.SenderFilterMode
 import com.hesab.app.sms.SmsInboxScanner
@@ -133,7 +133,7 @@ fun AutoTrackSheet(
     mutableStateOf(QuickNotePrefs.isExpensesOnly(context))
   }
   var hasRecordAudioPermission by remember {
-    mutableStateOf(TinyAsrEngine.hasRecordAudioPermission(context))
+    mutableStateOf(SpeechToText.hasRecordAudioPermission(context))
   }
   var isVoiceNoteEnabled by remember {
     mutableStateOf(QuickNotePrefs.isVoiceNoteEnabled(context))
@@ -145,11 +145,11 @@ fun AutoTrackSheet(
 
   val recordAudioPermissionLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-      hasRecordAudioPermission = granted || TinyAsrEngine.hasRecordAudioPermission(context)
+      hasRecordAudioPermission = granted || SpeechToText.hasRecordAudioPermission(context)
       if (hasRecordAudioPermission) {
         QuickNotePrefs.setVoiceNoteEnabled(context, true)
         isVoiceNoteEnabled = true
-        TinyAsrEngine.warmUpAsync(context)
+        SpeechToText.prepare(context)
         onMessage("تبدیل گفتار به متن آفلاین (TinyASR) فعال شد.")
       } else {
         onMessage("برای یادداشت صوتی، دسترسی میکروفون لازم است.")
@@ -186,7 +186,7 @@ fun AutoTrackSheet(
         hasSmsPermission = AutoTrackPrefs.hasSmsPermissions(context)
         hasOverlayPermission = QuickNotePrefs.hasOverlayPermission(context)
         hasPostNotifPermission = QuickNotePrefs.hasPostNotificationPermission(context)
-        hasRecordAudioPermission = TinyAsrEngine.hasRecordAudioPermission(context)
+        hasRecordAudioPermission = SpeechToText.hasRecordAudioPermission(context)
         onStatusChanged()
       }
     }
@@ -734,7 +734,7 @@ fun AutoTrackSheet(
                 QuickNotePrefs.setVoiceNoteEnabled(context, checked)
                 isVoiceNoteEnabled = checked
                 if (checked) {
-                  TinyAsrEngine.warmUpAsync(context)
+                  SpeechToText.prepare(context)
                 }
               }
             },

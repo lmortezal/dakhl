@@ -77,10 +77,12 @@ import com.hesab.app.data.local.TransactionEntity
 import com.hesab.app.data.local.TransactionWithCategory
 import com.hesab.app.data.model.TransactionType
 import com.hesab.app.quicknote.QuickNotePrefs
-import com.hesab.app.stt.TinyAsrEngine
-import com.hesab.app.stt.TranscriptUpdate
-import com.hesab.app.stt.VoiceCapturePhase
+import com.hesab.app.stt.SpeechToText
+import com.hesab.app.stt.Transcript
 import com.hesab.app.stt.VoiceNoteListener
+import com.hesab.app.stt.VoicePhase
+import com.hesab.app.stt.VoiceRecording
+import com.hesab.app.stt.joinNote
 import com.hesab.app.ui.components.AppleGroupedCard
 import com.hesab.app.ui.components.AppleHairlineDivider
 import com.hesab.app.ui.components.AppleSectionHeader
@@ -151,10 +153,12 @@ fun TransactionSheet(
   val context = LocalContext.current
   val colors = AppleTheme.colors
   val isVoiceEnabled = remember { QuickNotePrefs.isVoiceNoteEnabled(context) }
-  var voicePhase by remember { mutableStateOf(VoiceCapturePhase.IDLE) }
+  var recording by remember { mutableStateOf<VoiceRecording?>(null) }
+  var voicePhase by remember { mutableStateOf<VoicePhase?>(null) }
   var voiceError by remember { mutableStateOf<String?>(null) }
-  var voiceBaseNote by remember { mutableStateOf("") }
-  var voiceDraftStart by remember { mutableIntStateOf(-1) }
+  // Kept apart from the note until the recording ends, so unfinished text is never saved.
+  var dictated by remember { mutableStateOf(Transcript()) }
+  var closeAfterVoice by remember { mutableStateOf(false) }
 
   var type by remember { mutableStateOf(initial?.transaction?.type ?: TransactionType.EXPENSE) }
   var amountText by remember {
@@ -244,48 +248,32 @@ fun TransactionSheet(
     rememberUpdatedState(isEditing && currentDraft != lastSavedDraft && !currentDraft.isValid)
 
   fun startOrStopVoice() {
-    if (voicePhase != VoiceCapturePhase.IDLE || TinyAsrEngine.isCurrentlyListening()) {
-      TinyAsrEngine.stopListening()
+    recording?.let {
+      it.finish()
       return
     }
     voiceError = null
-    voiceBaseNote = note
-    voiceDraftStart = -1
-    TinyAsrEngine.startListening(
-      context = context,
-      language = "fa",
-      listener =
+    recording =
+      SpeechToText.start(
+        context,
         object : VoiceNoteListener {
-          override fun onPhaseChanged(phase: VoiceCapturePhase) {
+          override fun onPhaseChanged(phase: VoicePhase) {
             voicePhase = phase
-            if (phase == VoiceCapturePhase.IDLE) {
-              voiceDraftStart = -1
-            }
           }
 
-          override fun onTranscript(update: TranscriptUpdate) {
-            val base = voiceBaseNote.trim()
-            val prefixLen = if (base.isEmpty()) 0 else base.length + 1
-            note = if (base.isEmpty()) update.fullText else "$base ${update.fullText}"
-            voiceDraftStart =
-              if (update.hasUncommittedDraft) prefixLen + update.stableLength else -1
+          override fun onTranscript(transcript: Transcript) {
+            dictated = transcript
           }
 
-          override fun onFinalText(text: String) {
-            voiceDraftStart = -1
-            if (text.isNotBlank()) {
-              val base = voiceBaseNote.trim()
-              note = if (base.isEmpty()) text else "$base $text"
-            }
-          }
-
-          override fun onError(message: String) {
-            voicePhase = VoiceCapturePhase.IDLE
-            voiceDraftStart = -1
-            voiceError = message
+          override fun onEnded(text: String, error: String?) {
+            recording = null
+            voicePhase = null
+            dictated = Transcript()
+            note = joinNote(note, text)
+            voiceError = error
           }
         },
-    )
+      )
   }
 
   val recordAudioLauncher =
@@ -298,11 +286,24 @@ fun TransactionSheet(
     }
 
   DisposableEffect(Unit) {
-    onDispose { TinyAsrEngine.cancelListening() }
+    onDispose { recording?.cancel() }
   }
 
-  fun handleDismiss() {
-    if (isEditing && currentDraft != lastSavedDraft) {
+  fun saveAndClose() {
+    recording?.let {
+      closeAfterVoice = true
+      it.finish()
+      return
+    }
+    if (!isEditing) {
+      if (persistCurrentDraft()) {
+        onDismiss()
+      } else {
+        errorText = "لطفاً مبلغ معتبر وارد کنید"
+      }
+      return
+    }
+    if (currentDraft != lastSavedDraft) {
       if (currentDraft.isValid) {
         if (persistCurrentDraft()) {
           lastSavedDraft = currentDraft
@@ -330,11 +331,19 @@ fun TransactionSheet(
       },
     )
 
+  LaunchedEffect(closeAfterVoice, recording) {
+    if (closeAfterVoice && recording == null) {
+      closeAfterVoice = false
+      // Stay open to show what went wrong, unless the sheet was already swiped away.
+      if (voiceError == null || !sheetState.isVisible) saveAndClose()
+    }
+  }
+
   val jalaliDate = JalaliCalendar.fromGregorian(LocalDate.ofEpochDay(epochDay))
   val todayEpochDay = LocalDate.now().toEpochDay()
 
   ModalBottomSheet(
-    onDismissRequest = { handleDismiss() },
+    onDismissRequest = { if (isEditing) saveAndClose() else onDismiss() },
     sheetState = sheetState,
     containerColor = colors.groupedBackground,
     shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
@@ -403,7 +412,7 @@ fun TransactionSheet(
 
         if (isEditing) {
           Box(modifier = Modifier.widthIn(min = 76.dp), contentAlignment = Alignment.CenterEnd) {
-            TextButton(onClick = { handleDismiss() }) {
+            TextButton(onClick = { saveAndClose() }) {
               Text(
                 text = "بستن",
                 color = colors.systemBlue,
@@ -651,42 +660,37 @@ fun TransactionSheet(
                 color = colors.secondaryLabel,
               )
               Spacer(modifier = Modifier.height(4.dp))
+              val unsettledLength = dictated.unsettledLength
               val noteVisualTransformation =
-                remember(voicePhase, voiceDraftStart, colors.label) {
-                  if (voicePhase != VoiceCapturePhase.IDLE && voiceDraftStart >= 0) {
-                    VisualTransformation { input ->
-                      val start = voiceDraftStart.coerceIn(0, input.length)
-                      if (start < input.length) {
-                        val styled =
-                          AnnotatedString.Builder(input.text).apply {
-                            addStyle(
-                              SpanStyle(color = colors.label.copy(alpha = 0.48f)),
-                              start,
-                              input.length,
-                            )
-                          }.toAnnotatedString()
-                        TransformedText(styled, OffsetMapping.Identity)
-                      } else {
-                        TransformedText(input, OffsetMapping.Identity)
-                      }
-                    }
-                  } else {
+                remember(unsettledLength, colors.label) {
+                  if (unsettledLength == 0) {
                     VisualTransformation.None
+                  } else {
+                    VisualTransformation { input ->
+                      val styled =
+                        AnnotatedString.Builder(input.text).apply {
+                          addStyle(
+                            SpanStyle(color = colors.label.copy(alpha = 0.48f)),
+                            (input.length - unsettledLength).coerceAtLeast(0),
+                            input.length,
+                          )
+                        }
+                      TransformedText(styled.toAnnotatedString(), OffsetMapping.Identity)
+                    }
                   }
                 }
+              val shownNote = joinNote(note, dictated.text)
               BasicTextField(
-                value = note,
-                onValueChange = {
-                  note = it
-                  if (voicePhase == VoiceCapturePhase.IDLE) voiceDraftStart = -1
-                },
+                value = shownNote,
+                onValueChange = { note = it },
+                readOnly = recording != null,
                 maxLines = 3,
                 visualTransformation = noteVisualTransformation,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.label),
                 cursorBrush = SolidColor(colors.systemBlue),
                 modifier = Modifier.fillMaxWidth(),
                 decorationBox = { inner ->
-                  if (note.isEmpty()) {
+                  if (shownNote.isEmpty()) {
                     Text(
                       text = "یادداشت اختیاری...",
                       style = MaterialTheme.typography.bodyLarge,
@@ -698,7 +702,7 @@ fun TransactionSheet(
               )
             }
             if (isVoiceEnabled) {
-              val isActive = voicePhase != VoiceCapturePhase.IDLE
+              val isActive = voicePhase != null
               val micTint = if (isActive) Color.White else colors.systemBlue
               val micBg =
                 if (isActive) colors.systemRed else colors.systemBlue.copy(alpha = 0.14f)
@@ -708,7 +712,7 @@ fun TransactionSheet(
                     .clip(RoundedCornerShape(12.dp))
                     .background(micBg)
                     .clickable {
-                      if (TinyAsrEngine.hasRecordAudioPermission(context)) {
+                      if (SpeechToText.hasRecordAudioPermission(context)) {
                         startOrStopVoice()
                       } else {
                         recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -727,10 +731,10 @@ fun TransactionSheet(
           }
           val statusMsg =
             when (voicePhase) {
-              VoiceCapturePhase.PREPARING_MODEL -> "در حال آماده‌سازی مدل صوتی آفلاین..."
-              VoiceCapturePhase.LISTENING -> "در حال گوش دادن... صحبت کنید و برای توقف بزنید"
-              VoiceCapturePhase.FINALIZING -> "در حال نهایی‌سازی متن..."
-              VoiceCapturePhase.IDLE -> voiceError
+              VoicePhase.PREPARING -> "در حال آماده‌سازی مدل صوتی آفلاین..."
+              VoicePhase.LISTENING -> "در حال گوش دادن... صحبت کنید و برای توقف بزنید"
+              VoicePhase.FINISHING -> "در حال نهایی‌سازی متن..."
+              null -> voiceError
             }
           if (!statusMsg.isNullOrBlank()) {
             Spacer(modifier = Modifier.height(6.dp))
@@ -738,7 +742,7 @@ fun TransactionSheet(
               text = statusMsg,
               style = MaterialTheme.typography.bodySmall,
               color =
-                if (voiceError != null && voicePhase == VoiceCapturePhase.IDLE) colors.systemRed
+                if (voiceError != null && voicePhase == null) colors.systemRed
                 else colors.systemBlue,
             )
           }
@@ -867,13 +871,7 @@ fun TransactionSheet(
               .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
           Surface(
-            onClick = {
-              if (persistCurrentDraft()) {
-                onDismiss()
-              } else {
-                errorText = "لطفاً مبلغ معتبر وارد کنید"
-              }
-            },
+            onClick = { saveAndClose() },
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp),
             color = colors.systemBlue,

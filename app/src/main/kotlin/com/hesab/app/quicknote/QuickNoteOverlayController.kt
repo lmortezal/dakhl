@@ -37,10 +37,12 @@ import com.hesab.app.MainActivity
 import com.hesab.app.R
 import com.hesab.app.data.local.TransactionEntity
 import com.hesab.app.data.model.TransactionType
-import com.hesab.app.stt.TinyAsrEngine
-import com.hesab.app.stt.TranscriptUpdate
-import com.hesab.app.stt.VoiceCapturePhase
+import com.hesab.app.stt.SpeechToText
+import com.hesab.app.stt.Transcript
 import com.hesab.app.stt.VoiceNoteListener
+import com.hesab.app.stt.VoicePhase
+import com.hesab.app.stt.VoiceRecording
+import com.hesab.app.stt.joinNote
 import com.hesab.app.util.CurrencyUnit
 import com.hesab.app.util.formatAmount
 import kotlinx.coroutines.CoroutineScope
@@ -49,7 +51,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
- * Displays a compact Dynamic-Island / Telegram-notch style pill at the top of the screen when a
+ * Displays a compact pill below the camera cutout at the top of the screen when a
  * bank transaction arrives while the phone is unlocked. Tapping the pill expands an inline Persian
  * note input right in place without leaving the current app.
  */
@@ -63,6 +65,12 @@ object QuickNoteOverlayController {
   private var currentRoot: View? = null
   private var currentParams: WindowManager.LayoutParams? = null
   private var autoDismissRunnable: Runnable? = null
+
+  /** The voice note being recorded in the open pill. Main thread only. */
+  private var recording: VoiceRecording? = null
+
+  /** Whether to save the note once [recording] has ended. */
+  private var saveAfterVoice = false
 
   fun show(
     context: Context,
@@ -186,7 +194,7 @@ object QuickNoteOverlayController {
 
       val voiceAvailable =
         QuickNotePrefs.isVoiceNoteEnabled(appContext) &&
-          TinyAsrEngine.hasRecordAudioPermission(appContext)
+          SpeechToText.hasRecordAudioPermission(appContext)
 
       val collapsedMicBtn =
         TextView(appContext).apply {
@@ -431,35 +439,30 @@ object QuickNoteOverlayController {
           }
 
       var isExpanded = false
-      var voiceActive = false
-      var baseTextBeforeVoice = ""
+      var noteBeforeVoice = ""
 
-      fun updateMicUi(phase: VoiceCapturePhase) {
+      fun showVoicePhase(phase: VoicePhase?) {
         when (phase) {
-          VoiceCapturePhase.IDLE -> {
-            voiceActive = false
+          null -> {
             expandedMicBtn.text = "🎤"
             expandedMicBg.setColor(Color.parseColor("#2A303D"))
             voiceStatusView.visibility = View.GONE
           }
-          VoiceCapturePhase.PREPARING_MODEL -> {
-            voiceActive = true
+          VoicePhase.PREPARING -> {
             expandedMicBtn.text = "■"
             expandedMicBg.setColor(Color.parseColor("#FF9F0A"))
             voiceStatusView.setTextColor(Color.parseColor("#FFD60A"))
             voiceStatusView.text = "در حال آماده‌سازی مدل صوتی آفلاین..."
             voiceStatusView.visibility = View.VISIBLE
           }
-          VoiceCapturePhase.LISTENING -> {
-            voiceActive = true
+          VoicePhase.LISTENING -> {
             expandedMicBtn.text = "■"
             expandedMicBg.setColor(Color.parseColor("#FF453A"))
             voiceStatusView.setTextColor(Color.parseColor("#FF6961"))
             voiceStatusView.text = "در حال گوش دادن... صحبت کنید و برای توقف ■ را بزنید"
             voiceStatusView.visibility = View.VISIBLE
           }
-          VoiceCapturePhase.FINALIZING -> {
-            voiceActive = true
+          VoicePhase.FINISHING -> {
             expandedMicBtn.text = "…"
             expandedMicBg.setColor(Color.parseColor("#0A84FF"))
             voiceStatusView.setTextColor(Color.parseColor("#64D2FF"))
@@ -469,85 +472,17 @@ object QuickNoteOverlayController {
         }
       }
 
-      fun combineVoiceText(base: String, spoken: String): String {
-        val cleanBase = base.trim()
-        val cleanSpoken = spoken.trim()
-        return when {
-          cleanBase.isEmpty() -> cleanSpoken
-          cleanSpoken.isEmpty() -> cleanBase
-          else -> "$cleanBase $cleanSpoken"
-        }
-      }
-
-      fun renderLiveVoiceText(base: String, update: TranscriptUpdate) {
-        val cleanBase = base.trim()
-        val spoken = update.fullText
-        val prefixLen = if (cleanBase.isEmpty()) 0 else cleanBase.length + 1
-        val merged =
-          when {
-            cleanBase.isEmpty() -> spoken
-            spoken.isEmpty() -> cleanBase
-            else -> "$cleanBase $spoken"
-          }
-        val draftStart = (prefixLen + update.stableLength).coerceIn(0, merged.length)
-        if (draftStart < merged.length) {
-          val styled = SpannableStringBuilder(merged)
-          styled.setSpan(
-            ForegroundColorSpan(Color.argb(135, 255, 255, 255)),
-            draftStart,
-            merged.length,
-            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
-          )
-          noteInput.setText(styled)
-        } else {
-          noteInput.setText(merged)
-        }
-        noteInput.setSelection(merged.length)
-      }
-
-      fun toggleVoiceRecording() {
-        if (voiceActive || TinyAsrEngine.isCurrentlyListening()) {
-          TinyAsrEngine.stopListening()
-          return
-        }
-        val imm = appContext.getSystemService(InputMethodManager::class.java)
-        imm?.hideSoftInputFromWindow(noteInput.windowToken, 0)
-        baseTextBeforeVoice = noteInput.text?.toString().orEmpty()
-
-        TinyAsrEngine.startListening(
-          context = appContext,
-          language = "fa",
-          useForegroundService = true,
-          listener =
-            object : VoiceNoteListener {
-              override fun onPhaseChanged(phase: VoiceCapturePhase) {
-                updateMicUi(phase)
-              }
-
-              override fun onTranscript(update: TranscriptUpdate) {
-                renderLiveVoiceText(baseTextBeforeVoice, update)
-              }
-
-              override fun onFinalText(text: String) {
-                if (text.isNotBlank()) {
-                  val merged = combineVoiceText(baseTextBeforeVoice, text)
-                  noteInput.setText(merged)
-                  noteInput.setSelection(merged.length)
-                }
-              }
-
-              override fun onError(message: String) {
-                updateMicUi(VoiceCapturePhase.IDLE)
-                voiceStatusView.setTextColor(Color.parseColor("#FF6961"))
-                voiceStatusView.text = message
-                voiceStatusView.visibility = View.VISIBLE
-              }
-            },
-        )
+      fun showNote(text: CharSequence) {
+        noteInput.setText(text)
+        noteInput.setSelection(text.length)
       }
 
       fun saveNoteAndClose() {
-        TinyAsrEngine.cancelListening()
+        recording?.let {
+          saveAfterVoice = true
+          it.finish()
+          return
+        }
         val text = noteInput.text?.toString()?.trim().orEmpty()
         if (text.isEmpty()) {
           noteInput.error = "یادداشت خالی است"
@@ -628,6 +563,55 @@ object QuickNoteOverlayController {
         }
       }
 
+      fun toggleVoiceRecording() {
+        recording?.let {
+          it.finish()
+          return
+        }
+        val imm = appContext.getSystemService(InputMethodManager::class.java)
+        imm?.hideSoftInputFromWindow(noteInput.windowToken, 0)
+        noteBeforeVoice = noteInput.text?.toString().orEmpty()
+        // Dictated text is shown in the field while it changes, so it can't be edited until it is final.
+        noteInput.isEnabled = false
+
+        recording =
+          SpeechToText.start(
+            appContext,
+            object : VoiceNoteListener {
+              override fun onPhaseChanged(phase: VoicePhase) = showVoicePhase(phase)
+
+              override fun onTranscript(transcript: Transcript) {
+                val text = SpannableStringBuilder(joinNote(noteBeforeVoice, transcript.text))
+                if (transcript.unsettledLength > 0) {
+                  text.setSpan(
+                    ForegroundColorSpan(Color.argb(135, 255, 255, 255)),
+                    (text.length - transcript.unsettledLength).coerceAtLeast(0),
+                    text.length,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                  )
+                }
+                showNote(text)
+              }
+
+              override fun onEnded(text: String, error: String?) {
+                val save = saveAfterVoice && error == null
+                recording = null
+                saveAfterVoice = false
+                noteInput.isEnabled = true
+                showNote(joinNote(noteBeforeVoice, text))
+                showVoicePhase(null)
+                if (error != null) {
+                  voiceStatusView.setTextColor(Color.parseColor("#FF6961"))
+                  voiceStatusView.text = error
+                  voiceStatusView.visibility = View.VISIBLE
+                }
+                if (save) saveNoteAndClose()
+              }
+            },
+            outsideApp = true,
+          )
+      }
+
       collapsedRow.setOnClickListener { expandForInput(showKeyboard = true) }
       noteChip.setOnClickListener { expandForInput(showKeyboard = true) }
       collapsedMicBtn.setOnClickListener {
@@ -636,7 +620,7 @@ object QuickNoteOverlayController {
       }
       expandedMicBtn.setOnClickListener { toggleVoiceRecording() }
       closeBtn.setOnClickListener {
-        TinyAsrEngine.cancelListening()
+        discardRecording()
         val imm = appContext.getSystemService(InputMethodManager::class.java)
         imm?.hideSoftInputFromWindow(noteInput.windowToken, 0)
         dismissAnimated(
@@ -740,8 +724,13 @@ object QuickNoteOverlayController {
       .start()
   }
 
+  private fun discardRecording() {
+    saveAfterVoice = false
+    recording?.cancel()
+  }
+
   fun dismissImmediate(context: Context) {
-    TinyAsrEngine.cancelListening()
+    discardRecording()
     cancelAutoDismiss()
     val view = currentRoot ?: return
     currentRoot = null
