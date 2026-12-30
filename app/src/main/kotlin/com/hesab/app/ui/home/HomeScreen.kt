@@ -78,6 +78,8 @@ import kotlin.math.roundToInt
 @Composable
 fun HomeScreen(
   uiState: HesabUiState,
+  pendingOpenTransactionId: Long? = null,
+  onConsumePendingTransactionId: () -> Unit = {},
   onPreviousMonth: () -> Unit,
   onNextMonth: () -> Unit,
   onToggleCurrency: () -> Unit,
@@ -106,6 +108,16 @@ fun HomeScreen(
     val result = AppUpdater.checkForUpdate(currentVersion)
     if (result is UpdateCheckResult.UpdateAvailable) {
       availableUpdate = result.release
+    }
+  }
+
+  LaunchedEffect(pendingOpenTransactionId, uiState.transactions) {
+    val txId = pendingOpenTransactionId ?: return@LaunchedEffect
+    val match = uiState.transactions.firstOrNull { it.transaction.id == txId }
+    if (match != null) {
+      editingTransaction = match
+      showAddSheet = true
+      onConsumePendingTransactionId()
     }
   }
 

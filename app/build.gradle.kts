@@ -7,7 +7,11 @@ plugins {
 
 android {
   namespace = "com.hesab.app"
-  compileSdk = 37
+  compileSdk {
+    version = release(37) {
+      minorApiLevel = 0
+    }
+  }
   defaultConfig {
     applicationId = "com.hesab.app"
     minSdk = 26
@@ -60,6 +64,10 @@ android {
     resources {
       excludes += "/META-INF/{AL2.0,LGPL2.1}"
     }
+  }
+
+  androidResources {
+    noCompress += listOf("gz", "tzf", "onnx")
   }
 }
 

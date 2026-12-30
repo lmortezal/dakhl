@@ -61,6 +61,9 @@ interface HesabDao {
   @Query("SELECT * FROM transactions WHERE id = :id LIMIT 1")
   suspend fun getTransactionById(id: Long): TransactionEntity?
 
+  @Query("SELECT * FROM transactions WHERE epochDay = :epochDay ORDER BY createdAtMillis DESC")
+  suspend fun getTransactionsForEpochDay(epochDay: Long): List<TransactionEntity>
+
   @Query("SELECT * FROM transactions WHERE smsHash IS NOT NULL ORDER BY createdAtMillis DESC")
   suspend fun getAutoTrackedTransactions(): List<TransactionEntity>
 

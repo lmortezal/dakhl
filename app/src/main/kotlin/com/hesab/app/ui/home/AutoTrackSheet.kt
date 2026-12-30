@@ -1,6 +1,7 @@
 package com.hesab.app.ui.home
 
 import android.Manifest
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -20,11 +21,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Alarm
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MarkEmailRead
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
@@ -60,7 +66,13 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.hesab.app.HesabApplication
 import com.hesab.app.data.SmsSyncResult
+import com.hesab.app.data.local.TransactionEntity
+import com.hesab.app.data.model.TransactionType
+import com.hesab.app.quicknote.QuickNoteNotifier
+import com.hesab.app.quicknote.QuickNoteOverlayController
+import com.hesab.app.quicknote.QuickNotePrefs
 import com.hesab.app.sms.AutoTrackPrefs
+import com.hesab.app.stt.TinyAsrEngine
 import com.hesab.app.sms.BankSmsParser
 import com.hesab.app.sms.SenderFilterMode
 import com.hesab.app.sms.SmsInboxScanner
@@ -70,6 +82,7 @@ import com.hesab.app.ui.components.AppleHairlineDivider
 import com.hesab.app.ui.theme.AppleTheme
 import com.hesab.app.update.AppUpdater
 import com.hesab.app.util.toPersianDigits
+import java.time.LocalDate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -90,6 +103,9 @@ fun AutoTrackSheet(
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   val colors = AppleTheme.colors
 
+  var hasReceiveSmsPermission by remember {
+    mutableStateOf(AutoTrackPrefs.hasReceiveSmsPermission(context))
+  }
   var hasSmsPermission by remember { mutableStateOf(AutoTrackPrefs.hasSmsPermissions(context)) }
   var isSmsEnabled by remember { mutableStateOf(AutoTrackPrefs.isEnabled(context)) }
   var hasNotificationAccess by remember {
@@ -98,15 +114,61 @@ fun AutoTrackSheet(
   var isNotificationEnabled by remember {
     mutableStateOf(AutoTrackPrefs.isNotificationEnabled(context))
   }
+  var hasOverlayPermission by remember {
+    mutableStateOf(QuickNotePrefs.hasOverlayPermission(context))
+  }
+  var hasPostNotifPermission by remember {
+    mutableStateOf(QuickNotePrefs.hasPostNotificationPermission(context))
+  }
+  var isNotchPopupEnabled by remember {
+    mutableStateOf(QuickNotePrefs.isNotchPopupEnabled(context))
+  }
+  var isScreenOffNotifEnabled by remember {
+    mutableStateOf(QuickNotePrefs.isScreenOffNotificationEnabled(context))
+  }
+  var isNightlyReminderEnabled by remember {
+    mutableStateOf(QuickNotePrefs.isNightlyReminderEnabled(context))
+  }
+  var isQuickNoteExpensesOnly by remember {
+    mutableStateOf(QuickNotePrefs.isExpensesOnly(context))
+  }
+  var hasRecordAudioPermission by remember {
+    mutableStateOf(TinyAsrEngine.hasRecordAudioPermission(context))
+  }
+  var isVoiceNoteEnabled by remember {
+    mutableStateOf(QuickNotePrefs.isVoiceNoteEnabled(context))
+  }
   var isScanning by remember { mutableStateOf(false) }
   var pastedSms by remember { mutableStateOf("") }
   var showSenderManager by remember { mutableStateOf(false) }
   var senderSummary by remember { mutableStateOf(buildSenderFilterSummary(context)) }
 
+  val recordAudioPermissionLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+      hasRecordAudioPermission = granted || TinyAsrEngine.hasRecordAudioPermission(context)
+      if (hasRecordAudioPermission) {
+        QuickNotePrefs.setVoiceNoteEnabled(context, true)
+        isVoiceNoteEnabled = true
+        TinyAsrEngine.warmUpAsync(context)
+        onMessage("تبدیل گفتار به متن آفلاین (TinyASR) فعال شد.")
+      } else {
+        onMessage("برای یادداشت صوتی، دسترسی میکروفون لازم است.")
+      }
+    }
+
+  val postNotifPermissionLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+      hasPostNotifPermission = granted || QuickNotePrefs.hasPostNotificationPermission(context)
+      if (!hasPostNotifPermission) {
+        onMessage("برای نمایش اعلان و یادآوری، دسترسی اعلان لازم است.")
+      }
+    }
+
   val permissionLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+      hasReceiveSmsPermission = AutoTrackPrefs.hasReceiveSmsPermission(context)
       hasSmsPermission = AutoTrackPrefs.hasSmsPermissions(context)
-      if (hasSmsPermission) {
+      if (hasReceiveSmsPermission) {
         AutoTrackPrefs.setEnabled(context, true)
         isSmsEnabled = true
         onStatusChanged()
@@ -120,7 +182,11 @@ fun AutoTrackSheet(
     val observer = LifecycleEventObserver { _, event ->
       if (event == Lifecycle.Event.ON_RESUME) {
         hasNotificationAccess = AutoTrackPrefs.hasNotificationAccess(context)
+        hasReceiveSmsPermission = AutoTrackPrefs.hasReceiveSmsPermission(context)
         hasSmsPermission = AutoTrackPrefs.hasSmsPermissions(context)
+        hasOverlayPermission = QuickNotePrefs.hasOverlayPermission(context)
+        hasPostNotifPermission = QuickNotePrefs.hasPostNotificationPermission(context)
+        hasRecordAudioPermission = TinyAsrEngine.hasRecordAudioPermission(context)
         onStatusChanged()
       }
     }
@@ -192,16 +258,16 @@ fun AutoTrackSheet(
             )
             Text(
               text =
-                if (hasSmsPermission && isSmsEnabled) "فعال برای پیامک‌های جدید"
+                if (hasReceiveSmsPermission && isSmsEnabled) "فعال برای پیامک‌های جدید"
                 else "پیامک برداشت و واریز را خودکار ثبت می‌کند",
               style = MaterialTheme.typography.bodySmall,
               color = colors.secondaryLabel,
             )
           }
           Switch(
-            checked = hasSmsPermission && isSmsEnabled,
+            checked = hasReceiveSmsPermission && isSmsEnabled,
             onCheckedChange = { checked ->
-              if (checked && !hasSmsPermission) {
+              if (checked && !hasReceiveSmsPermission) {
                 permissionLauncher.launch(
                   arrayOf(
                     Manifest.permission.RECEIVE_SMS,
@@ -391,6 +457,363 @@ fun AutoTrackSheet(
             tint = colors.tertiaryLabel,
             modifier = Modifier.size(18.dp),
           )
+        }
+      }
+
+      // Quick Note & Nightly Reminder Card
+      AppleGroupedCard {
+        // 1. Notch / Top Pill Popup when screen is ON
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Box(
+            modifier =
+              Modifier.size(38.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(colors.systemIndigo.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Bolt,
+              contentDescription = null,
+              tint = colors.systemIndigo,
+              modifier = Modifier.size(20.dp),
+            )
+          }
+          Spacer(modifier = Modifier.width(12.dp))
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = "پاپ‌آپ بالای صفحه (شبیه ناچ)",
+              style = MaterialTheme.typography.bodyLarge,
+              fontWeight = FontWeight.Medium,
+              color = colors.label,
+            )
+            Text(
+              text =
+                if (hasOverlayPermission && isNotchPopupEnabled)
+                  "هنگام روشن بودن گوشی، برای ثبت فوری یادداشت ظاهر می‌شود"
+                else if (!hasOverlayPermission)
+                  "نیاز به مجوز نمایش روی سایر برنامه‌ها دارد"
+                else "غیرفعال است",
+              style = MaterialTheme.typography.bodySmall,
+              color = colors.secondaryLabel,
+            )
+          }
+          Switch(
+            checked = hasOverlayPermission && isNotchPopupEnabled,
+            onCheckedChange = { checked ->
+              if (checked && !hasOverlayPermission) {
+                QuickNotePrefs.setNotchPopupEnabled(context, true)
+                isNotchPopupEnabled = true
+                QuickNotePrefs.openOverlaySettings(context)
+                onMessage("مجوز نمایش روی سایر برنامه‌ها را برای Dakhl فعال کنید.")
+              } else {
+                QuickNotePrefs.setNotchPopupEnabled(context, checked)
+                isNotchPopupEnabled = checked
+              }
+            },
+            colors =
+              SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = colors.systemGreen,
+              ),
+          )
+        }
+
+        AppleHairlineDivider(insetStart = 66.dp)
+
+        // 2. Notification when screen is OFF / locked
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Box(
+            modifier =
+              Modifier.size(38.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(colors.systemBlue.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.NotificationsNone,
+              contentDescription = null,
+              tint = colors.systemBlue,
+              modifier = Modifier.size(20.dp),
+            )
+          }
+          Spacer(modifier = Modifier.width(12.dp))
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = "اعلان هنگام خاموش بودن صفحه",
+              style = MaterialTheme.typography.bodyLarge,
+              fontWeight = FontWeight.Medium,
+              color = colors.label,
+            )
+            Text(
+              text =
+                if (hasPostNotifPermission && isScreenOffNotifEnabled)
+                  "وقتی گوشی قفل است اعلان می‌دهد تا بعداً یادداشت بگذارید"
+                else "خاموش است",
+              style = MaterialTheme.typography.bodySmall,
+              color = colors.secondaryLabel,
+            )
+          }
+          Switch(
+            checked = hasPostNotifPermission && isScreenOffNotifEnabled,
+            onCheckedChange = { checked ->
+              if (checked && !hasPostNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                QuickNotePrefs.setScreenOffNotificationEnabled(context, true)
+                isScreenOffNotifEnabled = true
+                postNotifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+              } else {
+                QuickNotePrefs.setScreenOffNotificationEnabled(context, checked)
+                isScreenOffNotifEnabled = checked
+              }
+            },
+            colors =
+              SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = colors.systemGreen,
+              ),
+          )
+        }
+
+        AppleHairlineDivider(insetStart = 66.dp)
+
+        // 3. 9 PM Reminder for unnoted transactions
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Box(
+            modifier =
+              Modifier.size(38.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(colors.systemOrange.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Alarm,
+              contentDescription = null,
+              tint = colors.systemOrange,
+              modifier = Modifier.size(20.dp),
+            )
+          }
+          Spacer(modifier = Modifier.width(12.dp))
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = "یادآوری شبانه ساعت ۲۱:۰۰",
+              style = MaterialTheme.typography.bodyLarge,
+              fontWeight = FontWeight.Medium,
+              color = colors.label,
+            )
+            Text(
+              text = "اگر تراکنش‌های امروز بدون یادداشت باشند ساعت ۹ شب یادآوری می‌کند",
+              style = MaterialTheme.typography.bodySmall,
+              color = colors.secondaryLabel,
+            )
+          }
+          Switch(
+            checked = hasPostNotifPermission && isNightlyReminderEnabled,
+            onCheckedChange = { checked ->
+              if (checked && !hasPostNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                QuickNotePrefs.setNightlyReminderEnabled(context, true)
+                isNightlyReminderEnabled = true
+                postNotifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+              } else {
+                QuickNotePrefs.setNightlyReminderEnabled(context, checked)
+                isNightlyReminderEnabled = checked
+              }
+            },
+            colors =
+              SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = colors.systemGreen,
+              ),
+          )
+        }
+
+        AppleHairlineDivider(insetStart = 66.dp)
+
+        // 4. Expenses only toggle
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Box(
+            modifier =
+              Modifier.size(38.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(colors.systemRed.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.EditNote,
+              contentDescription = null,
+              tint = colors.systemRed,
+              modifier = Modifier.size(20.dp),
+            )
+          }
+          Spacer(modifier = Modifier.width(12.dp))
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = "فقط برای خریدها و هزینه‌ها",
+              style = MaterialTheme.typography.bodyLarge,
+              fontWeight = FontWeight.Medium,
+              color = colors.label,
+            )
+            Text(
+              text =
+                if (isQuickNoteExpensesOnly) "فقط هنگام برداشت/خرید نمایش داده می‌شود"
+                else "برای هر دو حالت خرید و واریز نمایش داده می‌شود",
+              style = MaterialTheme.typography.bodySmall,
+              color = colors.secondaryLabel,
+            )
+          }
+          Switch(
+            checked = isQuickNoteExpensesOnly,
+            onCheckedChange = { checked ->
+              QuickNotePrefs.setExpensesOnly(context, checked)
+              isQuickNoteExpensesOnly = checked
+            },
+            colors =
+              SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = colors.systemGreen,
+              ),
+          )
+        }
+
+        AppleHairlineDivider(insetStart = 66.dp)
+
+        // 5. Offline Speech-to-Text (TinyASR) toggle
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Box(
+            modifier =
+              Modifier.size(38.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(colors.systemGreen.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Mic,
+              contentDescription = null,
+              tint = colors.systemGreen,
+              modifier = Modifier.size(20.dp),
+            )
+          }
+          Spacer(modifier = Modifier.width(12.dp))
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = "یادداشت صوتی آفلاین (TinyASR)",
+              style = MaterialTheme.typography.bodyLarge,
+              fontWeight = FontWeight.Medium,
+              color = colors.label,
+            )
+            Text(
+              text =
+                if (hasRecordAudioPermission && isVoiceNoteEnabled)
+                  "فعال (فارسی + انگلیسی، ۱۰۰٪ آفلاین روی گوشی)"
+                else if (!hasRecordAudioPermission)
+                  "نیاز به دسترسی میکروفون دارد"
+                else "خاموش است",
+              style = MaterialTheme.typography.bodySmall,
+              color = colors.secondaryLabel,
+            )
+          }
+          Switch(
+            checked = hasRecordAudioPermission && isVoiceNoteEnabled,
+            onCheckedChange = { checked ->
+              if (checked && !hasRecordAudioPermission) {
+                recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+              } else {
+                QuickNotePrefs.setVoiceNoteEnabled(context, checked)
+                isVoiceNoteEnabled = checked
+                if (checked) {
+                  TinyAsrEngine.warmUpAsync(context)
+                }
+              }
+            },
+            colors =
+              SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = colors.systemGreen,
+              ),
+          )
+        }
+
+        AppleHairlineDivider(insetStart = 16.dp)
+
+        // Test buttons row
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Button(
+            onClick = {
+              if (!QuickNotePrefs.hasOverlayPermission(context)) {
+                QuickNotePrefs.openOverlaySettings(context)
+                onMessage("ابتدا مجوز نمایش روی سایر برنامه‌ها را فعال کنید.")
+              } else {
+                val sampleTx =
+                  TransactionEntity(
+                    id = -1L,
+                    amountRial = 1_850_000L,
+                    type = TransactionType.EXPENSE,
+                    categoryId = 1L,
+                    note = "",
+                    epochDay = LocalDate.now().toEpochDay(),
+                    bankName = "بلوبانک",
+                  )
+                QuickNoteOverlayController.show(context, sampleTx, isPreview = true)
+              }
+            },
+            modifier = Modifier.weight(1f).height(40.dp),
+            shape = RoundedCornerShape(10.dp),
+            colors =
+              ButtonDefaults.buttonColors(
+                containerColor = colors.systemIndigo,
+                contentColor = Color.White,
+              ),
+          ) {
+            Text(text = "تست پاپ‌آپ ناچ", style = MaterialTheme.typography.labelMedium)
+          }
+
+          Button(
+            onClick = {
+              if (!QuickNotePrefs.hasPostNotificationPermission(context)) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                  postNotifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+              } else {
+                val sampleTx =
+                  TransactionEntity(
+                    id = -1L,
+                    amountRial = 1_850_000L,
+                    type = TransactionType.EXPENSE,
+                    categoryId = 1L,
+                    note = "",
+                    epochDay = LocalDate.now().toEpochDay(),
+                    bankName = "بلوبانک",
+                  )
+                QuickNoteNotifier.showTransactionNotification(context, sampleTx)
+                onMessage("اعلان تست ارسال شد.")
+              }
+            },
+            modifier = Modifier.weight(1f).height(40.dp),
+            shape = RoundedCornerShape(10.dp),
+            colors =
+              ButtonDefaults.buttonColors(
+                containerColor = colors.secondaryFill,
+                contentColor = colors.label,
+              ),
+          ) {
+            Text(text = "تست اعلان", style = MaterialTheme.typography.labelMedium)
+          }
         }
       }
 

@@ -1,5 +1,8 @@
 package com.hesab.app.ui.home
 
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -29,7 +32,9 @@ import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -44,6 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -57,13 +63,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.hesab.app.data.local.CategoryEntity
 import com.hesab.app.data.local.TransactionEntity
 import com.hesab.app.data.local.TransactionWithCategory
 import com.hesab.app.data.model.TransactionType
+import com.hesab.app.quicknote.QuickNotePrefs
+import com.hesab.app.stt.TinyAsrEngine
+import com.hesab.app.stt.TranscriptUpdate
+import com.hesab.app.stt.VoiceCapturePhase
+import com.hesab.app.stt.VoiceNoteListener
 import com.hesab.app.ui.components.AppleGroupedCard
 import com.hesab.app.ui.components.AppleHairlineDivider
 import com.hesab.app.ui.components.AppleSectionHeader
@@ -131,7 +148,13 @@ fun TransactionSheet(
   onDelete: (TransactionEntity) -> Unit,
 ) {
   val isEditing = initial != null
+  val context = LocalContext.current
   val colors = AppleTheme.colors
+  val isVoiceEnabled = remember { QuickNotePrefs.isVoiceNoteEnabled(context) }
+  var voicePhase by remember { mutableStateOf(VoiceCapturePhase.IDLE) }
+  var voiceError by remember { mutableStateOf<String?>(null) }
+  var voiceBaseNote by remember { mutableStateOf("") }
+  var voiceDraftStart by remember { mutableIntStateOf(-1) }
 
   var type by remember { mutableStateOf(initial?.transaction?.type ?: TransactionType.EXPENSE) }
   var amountText by remember {
@@ -219,6 +242,64 @@ fun TransactionSheet(
 
   val hasInvalidPendingEdit by
     rememberUpdatedState(isEditing && currentDraft != lastSavedDraft && !currentDraft.isValid)
+
+  fun startOrStopVoice() {
+    if (voicePhase != VoiceCapturePhase.IDLE || TinyAsrEngine.isCurrentlyListening()) {
+      TinyAsrEngine.stopListening()
+      return
+    }
+    voiceError = null
+    voiceBaseNote = note
+    voiceDraftStart = -1
+    TinyAsrEngine.startListening(
+      context = context,
+      language = "fa",
+      listener =
+        object : VoiceNoteListener {
+          override fun onPhaseChanged(phase: VoiceCapturePhase) {
+            voicePhase = phase
+            if (phase == VoiceCapturePhase.IDLE) {
+              voiceDraftStart = -1
+            }
+          }
+
+          override fun onTranscript(update: TranscriptUpdate) {
+            val base = voiceBaseNote.trim()
+            val prefixLen = if (base.isEmpty()) 0 else base.length + 1
+            note = if (base.isEmpty()) update.fullText else "$base ${update.fullText}"
+            voiceDraftStart =
+              if (update.hasUncommittedDraft) prefixLen + update.stableLength else -1
+          }
+
+          override fun onFinalText(text: String) {
+            voiceDraftStart = -1
+            if (text.isNotBlank()) {
+              val base = voiceBaseNote.trim()
+              note = if (base.isEmpty()) text else "$base $text"
+            }
+          }
+
+          override fun onError(message: String) {
+            voicePhase = VoiceCapturePhase.IDLE
+            voiceDraftStart = -1
+            voiceError = message
+          }
+        },
+    )
+  }
+
+  val recordAudioLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+      if (granted) {
+        startOrStopVoice()
+      } else {
+        voiceError = "برای ضبط یادداشت صوتی، دسترسی میکروفون لازم است."
+      }
+    }
+
+  DisposableEffect(Unit) {
+    onDispose { TinyAsrEngine.cancelListening() }
+  }
 
   fun handleDismiss() {
     if (isEditing && currentDraft != lastSavedDraft) {
@@ -558,30 +639,109 @@ fun TransactionSheet(
 
         // Note Row
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
-          Text(
-            text = "توضیحات",
-            style = MaterialTheme.typography.labelSmall,
-            color = colors.secondaryLabel,
-          )
-          Spacer(modifier = Modifier.height(4.dp))
-          BasicTextField(
-            value = note,
-            onValueChange = { note = it },
-            singleLine = true,
-            textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.label),
-            cursorBrush = SolidColor(colors.systemBlue),
+          Row(
             modifier = Modifier.fillMaxWidth(),
-            decorationBox = { inner ->
-              if (note.isEmpty()) {
-                Text(
-                  text = "یادداشت اختیاری...",
-                  style = MaterialTheme.typography.bodyLarge,
-                  color = colors.tertiaryLabel,
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = "توضیحات",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.secondaryLabel,
+              )
+              Spacer(modifier = Modifier.height(4.dp))
+              val noteVisualTransformation =
+                remember(voicePhase, voiceDraftStart, colors.label) {
+                  if (voicePhase != VoiceCapturePhase.IDLE && voiceDraftStart >= 0) {
+                    VisualTransformation { input ->
+                      val start = voiceDraftStart.coerceIn(0, input.length)
+                      if (start < input.length) {
+                        val styled =
+                          AnnotatedString.Builder(input.text).apply {
+                            addStyle(
+                              SpanStyle(color = colors.label.copy(alpha = 0.48f)),
+                              start,
+                              input.length,
+                            )
+                          }.toAnnotatedString()
+                        TransformedText(styled, OffsetMapping.Identity)
+                      } else {
+                        TransformedText(input, OffsetMapping.Identity)
+                      }
+                    }
+                  } else {
+                    VisualTransformation.None
+                  }
+                }
+              BasicTextField(
+                value = note,
+                onValueChange = {
+                  note = it
+                  if (voicePhase == VoiceCapturePhase.IDLE) voiceDraftStart = -1
+                },
+                maxLines = 3,
+                visualTransformation = noteVisualTransformation,
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.label),
+                cursorBrush = SolidColor(colors.systemBlue),
+                modifier = Modifier.fillMaxWidth(),
+                decorationBox = { inner ->
+                  if (note.isEmpty()) {
+                    Text(
+                      text = "یادداشت اختیاری...",
+                      style = MaterialTheme.typography.bodyLarge,
+                      color = colors.tertiaryLabel,
+                    )
+                  }
+                  inner()
+                },
+              )
+            }
+            if (isVoiceEnabled) {
+              val isActive = voicePhase != VoiceCapturePhase.IDLE
+              val micTint = if (isActive) Color.White else colors.systemBlue
+              val micBg =
+                if (isActive) colors.systemRed else colors.systemBlue.copy(alpha = 0.14f)
+              Box(
+                modifier =
+                  Modifier.size(38.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(micBg)
+                    .clickable {
+                      if (TinyAsrEngine.hasRecordAudioPermission(context)) {
+                        startOrStopVoice()
+                      } else {
+                        recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                      }
+                    },
+                contentAlignment = Alignment.Center,
+              ) {
+                Icon(
+                  imageVector = if (isActive) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                  contentDescription = if (isActive) "توقف ضبط" else "یادداشت صوتی آفلاین",
+                  tint = micTint,
+                  modifier = Modifier.size(20.dp),
                 )
               }
-              inner()
-            },
-          )
+            }
+          }
+          val statusMsg =
+            when (voicePhase) {
+              VoiceCapturePhase.PREPARING_MODEL -> "در حال آماده‌سازی مدل صوتی آفلاین..."
+              VoiceCapturePhase.LISTENING -> "در حال گوش دادن... صحبت کنید و برای توقف بزنید"
+              VoiceCapturePhase.FINALIZING -> "در حال نهایی‌سازی متن..."
+              VoiceCapturePhase.IDLE -> voiceError
+            }
+          if (!statusMsg.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+              text = statusMsg,
+              style = MaterialTheme.typography.bodySmall,
+              color =
+                if (voiceError != null && voicePhase == VoiceCapturePhase.IDLE) colors.systemRed
+                else colors.systemBlue,
+            )
+          }
         }
       }
 

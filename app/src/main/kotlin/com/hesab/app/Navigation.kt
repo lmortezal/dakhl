@@ -35,7 +35,10 @@ import com.hesab.app.ui.loans.LoansScreen
 import com.hesab.app.ui.theme.AppleTheme
 
 @Composable
-fun MainNavigation() {
+fun MainNavigation(
+  pendingOpenTransactionId: Long? = null,
+  onConsumePendingTransactionId: () -> Unit = {},
+) {
   val context = LocalContext.current
   val app = context.applicationContext as HesabApplication
   val viewModel: HesabViewModel =
@@ -63,6 +66,8 @@ fun MainNavigation() {
             entry<HomeRoute> {
               HomeScreen(
                 uiState = uiState,
+                pendingOpenTransactionId = pendingOpenTransactionId,
+                onConsumePendingTransactionId = onConsumePendingTransactionId,
                 onPreviousMonth = viewModel::previousMonth,
                 onNextMonth = viewModel::nextMonth,
                 onToggleCurrency = viewModel::toggleCurrencyUnit,
