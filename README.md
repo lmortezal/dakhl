@@ -58,4 +58,6 @@ A native Android personal finance tracker for Persian speakers, built with Kotli
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE) — Copyright (c) 2026 Erfan Sadeghinezhad.
+
+Third-party bundled components (TinyASR under Apache-2.0 and Silero VAD under MIT) are documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
