@@ -1,5 +1,7 @@
 package com.hesab.app.quicknote
 
+import android.annotation.SuppressLint
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -94,9 +96,7 @@ object QuickNoteNotifier {
       builder.addAction(buildInlineNoteAction(context, transaction.id, notificationId))
     }
 
-    runCatching {
-      NotificationManagerCompat.from(context).notify(notificationId, builder.build())
-    }
+    post(context, notificationId, builder.build())
   }
 
   fun showNightlyReminderNotification(context: Context, unnoted: List<TransactionEntity>) {
@@ -150,10 +150,7 @@ object QuickNoteNotifier {
       )
     }
 
-    runCatching {
-      NotificationManagerCompat.from(context)
-        .notify(NIGHTLY_REMINDER_NOTIFICATION_ID, builder.build())
-    }
+    post(context, NIGHTLY_REMINDER_NOTIFICATION_ID, builder.build())
   }
 
   fun showSavedConfirmation(context: Context, notificationId: Int, savedNote: String) {
@@ -168,9 +165,13 @@ object QuickNoteNotifier {
         .setTimeoutAfter(2500L)
         .setSilent(true)
         .build()
-    runCatching {
-      NotificationManagerCompat.from(context).notify(notificationId, notification)
-    }
+    post(context, notificationId, notification)
+  }
+
+  /** Lint can't see that callers check [QuickNotePrefs.hasPostNotificationPermission] first. */
+  @SuppressLint("MissingPermission")
+  private fun post(context: Context, notificationId: Int, notification: Notification) {
+    runCatching { NotificationManagerCompat.from(context).notify(notificationId, notification) }
   }
 
   fun cancelTransactionNotification(context: Context, txId: Long) {

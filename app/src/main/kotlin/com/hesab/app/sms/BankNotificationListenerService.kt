@@ -11,12 +11,25 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
+private val EMAIL_APPS =
+  setOf(
+    "com.google.android.gm",
+    "com.microsoft.office.outlook",
+    "com.yahoo.mobile.client.android.mail",
+    "com.samsung.android.email.provider",
+  )
+
+/** Emails such as invoices and newsletters mention purchases and amounts but are not bank messages. */
+internal fun isEmailNotification(packageName: String, category: String?): Boolean =
+  category == Notification.CATEGORY_EMAIL || packageName in EMAIL_APPS
+
 class BankNotificationListenerService : NotificationListenerService() {
   private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
   override fun onNotificationPosted(sbn: StatusBarNotification?) {
     if (sbn == null) return
     if (sbn.packageName == packageName) return
+    if (isEmailNotification(sbn.packageName, sbn.notification?.category)) return
     if (!AutoTrackPrefs.isNotificationEnabled(this)) return
 
     val extras = sbn.notification?.extras ?: return
